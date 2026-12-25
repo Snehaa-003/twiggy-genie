@@ -1,0 +1,79 @@
+# Render Blueprint — Twiggy Genie FastAPI Backend + Remote /mcp Server (Free Plan)
+# Do NOT put real secrets in this file. Set all `sync: false` values in the Render Dashboard.
+# Do NOT run database reseeding (seed_dataset.py) on startup; production Supabase is already seeded.
+
+services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install .
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      # Database (Supabase Transaction Pooler port 6543, postgresql+psycopg://...?sslmode=require)
+      - key: DATABASE_URL
+        sync: false
+      # Optional Direct/Session Pooler URL for manual Alembic migrations only
+      - key: DIRECT_DATABASE_URL
+        sync: false
+      # Authentication & encryption secrets (generate strong CSPRNG values)
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_WEB_EXPIRE_HOURS
+        value: "24"
+      - key: JWT_EVAL_EXPIRE_HOURS
+        value: "2"
+      - key: CONFIRMATION_ENCRYPTION_KEY
+        sync: false
+      # Evaluation endpoint (enabled for automated challenge testing; rate-limited)
+      - key: EVAL_ENDPOINT_ENABLED
+        value: "true"
+      - key: EVAL_REQUIRE_SECRET
+        value: "false"
+      - key: EVAL_RATE_LIMIT_PER_MINUTE
+        value: "120"
+      # Gemini API & Agent (server-side only — never expose in frontend)
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_TIMEOUT_SECONDS
+        value: "30"
+      - key: GEMINI_MAX_RETRIES
+        value: "2"
+      - key: GEMINI_RETRY_BASE_SECONDS
+        value: "1.0"
+      - key: AGENT_MAX_TOOL_STEPS
+        value: "8"
+      - key: AGENT_MAX_SEARCH_CALLS
+        value: "3"
+      - key: AGENT_MAX_HISTORY_MESSAGES
+        value: "20"
+      # Leave empty so the Gemini agent calls /mcp in-process via ASGITransport
+      - key: MCP_SERVER_URL
+        value: ""
+      # CORS: set to your exact Vercel URL (comma-separate multiple origins if needed)
+      - key: FRONTEND_ORIGIN
+        sync: false
+      # Locked commerce & guardrail rules
+      - key: ENFORCE_OPEN_HOURS_CLOCK
+        value: "false"
+      - key: DELIVERY_FEE_BASE
+        value: "25"
+      - key: DELIVERY_FEE_PER_KM
+        value: "5"
+      - key: DELIVERY_FEE_MAX
+        value: "60"
+      - key: SIMULATED_CHARGE_RATE
+        value: "0.05"
+      - key: HIGH_VALUE_ORDER_THRESHOLD
+        value: "2000"
+      - key: CONFIRMATION_TTL_MINUTES
+        value: "10"
+      - key: LIFECYCLE_SPEED_MULTIPLIER
+        value: "1"

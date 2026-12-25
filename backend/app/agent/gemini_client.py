@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import random
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -11,6 +13,35 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from app.config import Settings
+
+logger = logging.getLogger("twiggy_genie.gemini")
+
+_TRANSIENT_HTTP_CODES = {429, 500, 502, 503, 504}
+_TRANSIENT_MSG_MARKERS = (
+    "unavailable",
+    "overloaded",
+    "resource_exhausted",
+    "rate limit",
+    "quota",
+    "temporarily",
+    "deadline_exceeded",
+    "internal error",
+    "connection reset",
+)
+
+
+def _is_transient_api_error(exc: genai_errors.APIError) -> bool:
+    code = getattr(exc, "code", None)
+    if code in _TRANSIENT_HTTP_CODES:
+        return True
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _TRANSIENT_MSG_MARKERS)
+
+
+def _is_quota_error(exc: genai_errors.APIError) -> bool:
+    code = getattr(exc, "code", None)
+    msg = str(exc).lower()
+    return code == 429 or "quota" in msg or "resource_exhausted" in msg
 
 
 @dataclass(frozen=True)
@@ -71,6 +102,8 @@ class GeminiClient:
             )
         self.model_name = settings.gemini_model
         self._timeout_seconds = settings.gemini_timeout_seconds
+        self._max_retries = settings.gemini_max_retries
+        self._retry_base_seconds = settings.gemini_retry_base_seconds
         self._client = genai.Client(api_key=settings.gemini_api_key)
 
     async def generate(
@@ -95,33 +128,59 @@ class GeminiClient:
                 config=config,
             )
 
-        try:
-            response = await asyncio.wait_for(
-                asyncio.to_thread(_call_sync),
-                timeout=self._timeout_seconds,
-            )
-        except TimeoutError as exc:
-            raise LLMClientError(
-                "TIMEOUT",
-                "Gemini API request timed out. Please try again.",
-            ) from exc
-        except genai_errors.APIError as exc:
-            code = getattr(exc, "code", None)
-            msg = str(exc)
-            if code == 429 or "quota" in msg.lower() or "resource_exhausted" in msg.lower():
+        # Bounded retry/backoff ONLY for this stateless LLM generation call.
+        # State-mutating MCP tools are executed outside this loop and are never retried.
+        response = None
+        total_attempts = 1 + self._max_retries
+        for attempt in range(total_attempts):
+            try:
+                response = await asyncio.wait_for(
+                    asyncio.to_thread(_call_sync),
+                    timeout=self._timeout_seconds,
+                )
+                break
+            except TimeoutError as exc:
+                if attempt + 1 < total_attempts:
+                    delay = self._retry_base_seconds * (2 ** attempt) + random.uniform(0.0, 0.35)
+                    logger.warning(
+                        "gemini_transient_retry attempt=%d/%d category=TIMEOUT delay_s=%.2f",
+                        attempt + 1,
+                        total_attempts,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
                 raise LLMClientError(
-                    "QUOTA_EXCEEDED",
-                    "Gemini API quota has been temporarily exceeded. Please wait and retry.",
+                    "TIMEOUT",
+                    "Gemini API request timed out. Please try again.",
                 ) from exc
-            raise LLMClientError(
-                "API_ERROR",
-                "Gemini API returned an unexpected error. Please try again.",
-            ) from exc
-        except Exception as exc:
-            raise LLMClientError(
-                "API_ERROR",
-                "Unable to reach Gemini API right now. Please try again.",
-            ) from exc
+            except genai_errors.APIError as exc:
+                is_quota = _is_quota_error(exc)
+                if _is_transient_api_error(exc) and attempt + 1 < total_attempts:
+                    delay = self._retry_base_seconds * (2 ** attempt) + random.uniform(0.0, 0.35)
+                    logger.warning(
+                        "gemini_transient_retry attempt=%d/%d code=%s delay_s=%.2f",
+                        attempt + 1,
+                        total_attempts,
+                        getattr(exc, "code", None),
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                if is_quota:
+                    raise LLMClientError(
+                        "QUOTA_EXCEEDED",
+                        "Gemini API quota has been temporarily exceeded. Please wait and retry.",
+                    ) from exc
+                raise LLMClientError(
+                    "API_ERROR",
+                    "Gemini API returned an unexpected error. Please try again.",
+                ) from exc
+            except Exception as exc:
+                raise LLMClientError(
+                    "API_ERROR",
+                    "Unable to reach Gemini API right now. Please try again.",
+                ) from exc
 
         try:
             candidates = getattr(response, "candidates", None) or []

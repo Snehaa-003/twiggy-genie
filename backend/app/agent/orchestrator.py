@@ -411,6 +411,19 @@ async def run_chat_stream(
 
     # 4. Build initial Gemini history from persisted conversation window.
     contents = _build_gemini_history(session, conversation.id, cfg.agent_max_history_messages)
+    prior_user_texts = list(
+        session.scalars(
+            select(Message.content)
+            .where(
+                Message.conversation_id == conversation.id,
+                Message.role == "user",
+                Message.id != user_msg_row.id,
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(6)
+        ).all()
+    )
+    prior_user_texts.reverse()
     if invalidation_reason:
         contents.append(
             genai_types.Content(
@@ -430,6 +443,8 @@ async def run_chat_stream(
     preview_created_this_turn = False
     reply_text = ""
     seen_calls: set[tuple[str, str]] = set()
+    search_calls_made = 0
+    zero_match_searches = 0
     active_model_name = cfg.gemini_model
 
     try:
@@ -457,6 +472,7 @@ async def run_chat_stream(
                         user,
                         pending_now,
                         latest_user_message=user_message,
+                        prior_user_messages=prior_user_texts,
                     )
 
                     turn: ModelTurnResult = await llm.generate(
@@ -541,6 +557,46 @@ async def run_chat_stream(
                             )
                             continue
                         seen_calls.add(call_sig)
+
+                        # Guard against repeated searches for unavailable dishes/categories.
+                        if tool_name == "search_restaurants" and (
+                            search_calls_made >= cfg.agent_max_search_calls
+                            or zero_match_searches >= 2
+                        ):
+                            exhausted_payload = {
+                                "error": {
+                                    "code": "SEARCH_EXHAUSTED",
+                                    "message": (
+                                        "Search limit reached for this request because no matching "
+                                        "restaurants/dishes were found or enough searches have already run. "
+                                        "STOP calling search_restaurants and reply now with a clear, honest "
+                                        "explanation plus any safe alternatives already retrieved. "
+                                        "Never invent unavailable dishes."
+                                    ),
+                                }
+                            }
+                            tool_traces.append(
+                                ToolTraceItem(
+                                    tool_name=tool_name,
+                                    arguments=safe_args,
+                                    status="blocked",
+                                    summary=exhausted_payload,
+                                )
+                            )
+                            yield _sse_event(
+                                "tool_result",
+                                {
+                                    "tool_name": tool_name,
+                                    "status": "blocked",
+                                    "summary": exhausted_payload,
+                                },
+                            )
+                            tool_response_parts.append(
+                                genai_types.Part.from_function_response(
+                                    name=tool_name, response=exhausted_payload
+                                )
+                            )
+                            continue
 
                         # ------------------------------------------------------------------
                         # HARD PYTHON CHECKOUT GATE (never relies solely on Gemini prompt)
@@ -630,6 +686,11 @@ async def run_chat_stream(
                         )
                         summary = _summarize_tool_result(tool_name, redacted_parsed, is_err)
                         status_str = "error" if is_err else "ok"
+
+                        if tool_name == "search_restaurants":
+                            search_calls_made += 1
+                            if not is_err and int(redacted_parsed.get("total_matches") or 0) == 0:
+                                zero_match_searches += 1
 
                         tool_traces.append(
                             ToolTraceItem(

@@ -55,7 +55,10 @@ class Settings(BaseSettings):
     gemini_api_key: str | None = Field(default=None)
     gemini_model: str = Field(default="gemini-3.5-flash-lite")
     gemini_timeout_seconds: float = Field(default=30.0, gt=0)
+    gemini_max_retries: int = Field(default=2, ge=0, le=4)
+    gemini_retry_base_seconds: float = Field(default=1.0, gt=0, le=10.0)
     agent_max_tool_steps: int = Field(default=8, ge=1, le=20)
+    agent_max_search_calls: int = Field(default=3, ge=1, le=8)
     agent_max_history_messages: int = Field(default=20, ge=2, le=100)
     agent_max_message_length: int = Field(default=1000, ge=50, le=4000)
     mcp_server_url: str | None = Field(default=None)
@@ -63,7 +66,7 @@ class Settings(BaseSettings):
     # Encryption key (Fernet base64) for pending multi-turn confirmation tokens
     confirmation_encryption_key: str | None = Field(default=None)
 
-    # CORS
+    # CORS (single URL or comma-separated list of allowed frontend origins)
     frontend_origin: str = Field(default="http://localhost:5173")
 
     # Locked Phase 1 commerce & guardrail rules
@@ -75,6 +78,16 @@ class Settings(BaseSettings):
     high_value_order_threshold: int = Field(default=2000, ge=0)
     confirmation_ttl_minutes: int = Field(default=10, ge=1)
     lifecycle_speed_multiplier: int = Field(default=1, ge=1)
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """Parse comma-separated FRONTEND_ORIGIN values safely (strips trailing slashes)."""
+        origins: list[str] = []
+        for raw in (self.frontend_origin or "").split(","):
+            cleaned = raw.strip().rstrip("/")
+            if cleaned and cleaned != "*" and cleaned not in origins:
+                origins.append(cleaned)
+        return origins or ["http://localhost:5173"]
 
     @property
     def migration_database_url(self) -> str:

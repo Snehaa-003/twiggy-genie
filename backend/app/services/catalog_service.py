@@ -138,7 +138,11 @@ def search_restaurants(
         notice = f"No restaurants found in {target_city}"
         if cuisine:
             notice += f" for cuisine '{cuisine}'"
-        notice += "."
+        notice += (
+            ". Do not repeat the same search with minor wording tweaks; "
+            "inform the user this option is unavailable and optionally run one relaxed search "
+            "(without cuisine/query/price filters) to offer safe alternatives."
+        )
         return SearchRestaurantsResponse(
             applied_filters=_applied_filters_dict(
                 target_city, user, cuisine, query, min_rating, price_band,
@@ -245,7 +249,12 @@ def search_restaurants(
             parts.append(f"(excluding allergens: {', '.join(user.allergens)})")
         if user.diet in ("veg", "jain", "egg"):
             parts.append(f"(diet: {user.diet})")
-        fallback_notice = " ".join(parts) + ". Try relaxing cuisine, price, or spice filters."
+        fallback_notice = (
+            " ".join(parts)
+            + ". Do not repeat similar filtered searches for this unavailable item; "
+            "tell the user honestly that no matching dish/restaurant is available and "
+            "optionally run at most one relaxed search (without cuisine/query/price filters) for safe alternatives."
+        )
 
     return SearchRestaurantsResponse(
         applied_filters=_applied_filters_dict(
