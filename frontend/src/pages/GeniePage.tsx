@@ -5,8 +5,10 @@ import { CartSummaryBox } from '../components/CartSummaryBox';
 import { CheckoutPreviewCard } from '../components/CheckoutPreviewCard';
 import { SafeMarkdown } from '../components/SafeMarkdown';
 import { ToolActivityPanel } from '../components/ToolActivityPanel';
+import { VoiceHeaderControls, VoiceStatusBanner } from '../components/VoiceControls';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { useVoiceAssistant } from '../hooks/useVoiceAssistant';
 import type {
   ChatMetrics,
   ConversationDetailResponse,
@@ -69,6 +71,15 @@ export function GeniePage({
 
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const baseInputBeforeVoiceRef = useRef('');
+
+  const voice = useVoiceAssistant({
+    onTranscriptCommit: (transcript) => {
+      const prefix = baseInputBeforeVoiceRef.current.trim();
+      setInput(prefix ? `${prefix} ${transcript}` : transcript);
+    },
+  });
+  const { stopSpeaking, cancelListening, speak } = voice;
 
   const scrollToBottom = useCallback(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -96,6 +107,8 @@ export function GeniePage({
 
   const openConversation = async (convId: string) => {
     if (streaming) return;
+    stopSpeaking();
+    cancelListening();
     setListError(null);
     try {
       const detail = await apiRequest<ConversationDetailResponse>(
@@ -127,6 +140,8 @@ export function GeniePage({
 
   const handleNewChat = () => {
     abortRef.current?.abort();
+    stopSpeaking();
+    cancelListening();
     setActiveConvId(null);
     setMessages([]);
     setPendingCheckout(null);
@@ -151,6 +166,11 @@ export function GeniePage({
     async (text: string) => {
       const cleaned = text.trim();
       if (!cleaned || streaming) return;
+
+      // Cancel any ongoing speech or active recording when starting a new turn.
+      stopSpeaking();
+      cancelListening();
+      baseInputBeforeVoiceRef.current = '';
 
       const userMsgId = `local-u-${Date.now()}`;
       const assistantMsgId = `local-a-${Date.now()}`;
@@ -287,6 +307,7 @@ export function GeniePage({
                 if (evt.data.order_placed) {
                   needsCartRefresh = true;
                 }
+                speak(evt.data.reply, evt.data.message_id);
                 break;
             }
           },
@@ -320,7 +341,7 @@ export function GeniePage({
         void loadConversations();
       }
     },
-    [activeConvId, streaming, refreshCart, loadConversations],
+    [activeConvId, streaming, refreshCart, loadConversations, stopSpeaking, cancelListening, speak],
   );
 
   useEffect(() => {
@@ -418,7 +439,20 @@ export function GeniePage({
               {user?.budget ? ` · Budget ${formatINR(user.budget)}` : ''}
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <div className="chat-header-actions">
+            <VoiceHeaderControls
+              lang={voice.lang}
+              onLangChange={voice.setLang}
+              ttsSupported={voice.ttsSupported}
+              muted={voice.muted}
+              onToggleMute={voice.toggleMute}
+              speaking={voice.speaking}
+              paused={voice.paused}
+              onPause={voice.pauseSpeaking}
+              onResume={voice.resumeSpeaking}
+              onStopSpeaking={voice.stopSpeaking}
+              disabled={voice.listening}
+            />
             {liveStatus && <span className="badge badge-info">{liveStatus}</span>}
             <button
               type="button"
@@ -528,6 +562,17 @@ export function GeniePage({
           <div ref={bottomRef} />
         </div>
 
+        <VoiceStatusBanner
+          sttSupported={voice.sttSupported}
+          listening={voice.listening}
+          interimTranscript={voice.interimTranscript}
+          voiceError={voice.voiceError}
+          lang={voice.lang}
+          onDismissError={voice.clearVoiceError}
+          onStopListening={voice.stopListening}
+          onCancelListening={voice.cancelListening}
+        />
+
         <form className="chat-composer" onSubmit={handleSubmit}>
           <label htmlFor="chat-input" className="muted" style={{ position: 'absolute', left: '-9999px' }}>
             Message Twiggy Genie
@@ -536,7 +581,11 @@ export function GeniePage({
             id="chat-input"
             className="textarea"
             rows={2}
-            placeholder="Ask Genie in English or Hinglish… (Enter to send, Shift+Enter for new line)"
+            placeholder={
+              voice.listening
+                ? 'Listening… your transcript will appear here to review before sending'
+                : 'Ask Genie in English, Hindi, or Hinglish… (Enter to send)'
+            }
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -549,6 +598,30 @@ export function GeniePage({
             maxLength={1000}
             style={{ resize: 'none' }}
           />
+          <button
+            type="button"
+            className={`btn voice-mic-btn ${voice.listening ? 'is-listening' : 'btn-secondary'}`}
+            onClick={() => {
+              if (voice.listening) {
+                voice.stopListening();
+              } else {
+                baseInputBeforeVoiceRef.current = input;
+                voice.startListening();
+              }
+            }}
+            disabled={streaming || !voice.sttSupported}
+            aria-label={voice.listening ? 'Stop voice recording' : 'Start voice input'}
+            aria-pressed={voice.listening}
+            title={
+              !voice.sttSupported
+                ? 'Voice input is not supported in this browser'
+                : voice.listening
+                  ? 'Stop listening'
+                  : `Speak (${voice.lang === 'hi-IN' ? 'Hindi' : 'English / Hinglish'})`
+            }
+          >
+            {voice.listening ? '⏹ Stop' : '🎤 Mic'}
+          </button>
           {streaming ? (
             <button
               type="button"

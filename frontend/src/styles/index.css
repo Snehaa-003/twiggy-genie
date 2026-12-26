@@ -784,6 +784,139 @@ textarea:focus-visible {
   color: var(--text-muted);
 }
 
+/* ---------- Voice Assistant Controls ---------- */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.chat-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.45rem;
+}
+
+.voice-header-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.voice-lang-select {
+  width: auto;
+  padding: 0.3rem 0.55rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.voice-speaking-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.18rem 0.45rem 0.18rem 0.6rem;
+  border-radius: 999px;
+  background: var(--genie-soft);
+  border: 1px solid #bfdbfe;
+  color: var(--genie);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.voice-mini-btn {
+  padding: 0.15rem 0.4rem;
+  font-size: 0.74rem;
+}
+
+.voice-banner {
+  margin: 0 0.9rem 0.5rem;
+  padding: 0.55rem 0.8rem;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.84rem;
+}
+
+.voice-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.voice-banner.listening {
+  background: var(--accent-soft);
+  border: 1px solid #fdba74;
+  color: var(--text);
+}
+
+.voice-banner.error {
+  background: var(--danger-soft);
+  border: 1px solid #fecaca;
+  color: var(--danger);
+}
+
+.voice-banner.unsupported {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.voice-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.voice-dot.recording {
+  background: #dc2626;
+  animation: voice-pulse 1.1s ease-in-out infinite;
+}
+
+.voice-dot.speaking {
+  background: var(--genie);
+  animation: voice-pulse 1.3s ease-in-out infinite;
+}
+
+.voice-mic-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.voice-mic-btn.is-listening {
+  background: #dc2626;
+  color: #fff;
+  border-color: #dc2626;
+}
+
+.voice-mic-btn.is-listening:hover {
+  background: #b91c1c;
+}
+
+@keyframes voice-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.3);
+    opacity: 0.65;
+  }
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 1080px) {
   .genie-layout {
