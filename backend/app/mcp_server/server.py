@@ -36,6 +36,9 @@ from app.schemas.order import (
     PlaceOrderResponse,
 )
 from app.services.cart_service import add_to_cart as svc_add_to_cart
+from app.services.cart_service import clear_cart as svc_clear_cart
+from app.services.cart_service import remove_cart_item as svc_remove_cart_item
+from app.services.cart_service import update_cart_item as svc_update_cart_item
 from app.services.cart_service import view_cart as svc_view_cart
 from app.services.catalog_service import get_menu as svc_get_menu
 from app.services.catalog_service import search_restaurants as svc_search_restaurants
@@ -249,6 +252,64 @@ def add_to_cart(
         _raise_tool_error(exc)
 
 
+def update_cart_item(
+    dish_id: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=64,
+            description="Dish ID (e.g. 'D0001') or CartItem UUID already in the user's cart.",
+        ),
+    ],
+    quantity: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=50,
+            description="Exact ABSOLUTE quantity to set (0 removes the item; 1 to 50 sets that exact quantity).",
+        ),
+    ],
+) -> CartView:
+    """Atomically set an exact absolute quantity for a cart item belonging to the authenticated user."""
+    settings = get_mcp_settings()
+    try:
+        with get_mcp_session_factory()() as db:
+            user = _load_authenticated_user(db)
+            return svc_update_cart_item(db, user, dish_id, quantity, settings=settings)
+    except AppError as exc:
+        _raise_tool_error(exc)
+
+
+def remove_from_cart(
+    dish_id: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=64,
+            description="Dish ID (e.g. 'D0001') or CartItem UUID to remove from the user's cart.",
+        ),
+    ],
+) -> CartView:
+    """Remove a specific item from the authenticated user's cart."""
+    settings = get_mcp_settings()
+    try:
+        with get_mcp_session_factory()() as db:
+            user = _load_authenticated_user(db)
+            return svc_remove_cart_item(db, user, dish_id, settings=settings)
+    except AppError as exc:
+        _raise_tool_error(exc)
+
+
+def clear_cart() -> CartView:
+    """Remove all items from the authenticated user's cart."""
+    try:
+        with get_mcp_session_factory()() as db:
+            user = _load_authenticated_user(db)
+            return svc_clear_cart(db, user)
+    except AppError as exc:
+        _raise_tool_error(exc)
+
+
 def view_cart() -> CartView:
     """Return live cart state for the authenticated user."""
     settings = get_mcp_settings()
@@ -358,7 +419,7 @@ def cancel_order(
 
 
 def _register_tools(server: FastMCP) -> None:
-    """Register all 8 Twiggy Genie tools onto ``server``."""
+    """Register all Twiggy Genie MCP tools (8 core + 3 cart quantity tools) onto ``server``."""
     server.tool(
         name="search_restaurants",
         description=(
@@ -379,11 +440,36 @@ def _register_tools(server: FastMCP) -> None:
     server.tool(
         name="add_to_cart",
         description=(
-            "Add a dish and quantity to the authenticated user's cart. Enforces backend "
-            "diet, allergen, closed-restaurant, quantity (1..50), and single-restaurant rules. "
-            "If rejected, returns status='rejected', blocked_reasons, and safe_alternatives."
+            "Add a dish or INCREMENT an existing item's quantity in the authenticated user's cart "
+            "(e.g., 'add 1 more' / 'ek aur add karo'). NEVER use this to set an exact quantity or "
+            "decrease quantity — use `update_cart_item` instead. Enforces backend diet, allergen, "
+            "closed-restaurant, quantity (1..50), and single-restaurant rules."
         ),
     )(add_to_cart)
+    server.tool(
+        name="update_cart_item",
+        description=(
+            "Set an EXACT ABSOLUTE quantity (0 to 50) for a dish already in the authenticated "
+            "user's cart (e.g., 'keep only 2' / 'bas 2 rakho' / 'set quantity to 2' / "
+            "'quantity 2 kar do' / decrementing after view_cart). Passing quantity=0 removes the item. "
+            "Enforces backend safety, availability, and user ownership atomically."
+        ),
+    )(update_cart_item)
+    server.tool(
+        name="remove_from_cart",
+        description=(
+            "Remove a specific dish (by dish_id like 'D0001' or CartItem UUID) from the "
+            "authenticated user's cart (e.g., 'remove item' / 'item hatao'). "
+            "Strictly scoped to the authenticated user."
+        ),
+    )(remove_from_cart)
+    server.tool(
+        name="clear_cart",
+        description=(
+            "Clear all items from the authenticated user's cart (e.g., 'clear cart' / "
+            "'cart clear karo'). Strictly scoped to the authenticated user."
+        ),
+    )(clear_cart)
     server.tool(
         name="view_cart",
         description=(

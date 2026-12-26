@@ -200,6 +200,28 @@ def delete_conversation(
     session.commit()
 
 
+def _cart_view_summary(clean: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "is_empty": clean.get("is_empty"),
+        "version": clean.get("version"),
+        "items": [
+            {
+                "dish_id": item.get("dish_id"),
+                "name": item.get("name"),
+                "quantity": item.get("quantity"),
+                "line_total": item.get("line_total"),
+            }
+            for item in (clean.get("items") or [])
+        ],
+        "subtotal": clean.get("subtotal"),
+        "delivery_fee": clean.get("delivery_fee"),
+        "simulated_charge": clean.get("simulated_charge"),
+        "total_amount": clean.get("total_amount"),
+        "estimated_eta_minutes": clean.get("estimated_eta_minutes"),
+        "requires_high_value_ack": clean.get("requires_high_value_ack"),
+    }
+
+
 def _summarize_tool_result(tool_name: str, data: dict[str, Any], is_error: bool) -> dict[str, Any]:
     """Compact redacted summary kept in tool traces and SSE events."""
     clean = redact_sensitive(data)
@@ -225,18 +247,18 @@ def _summarize_tool_result(tool_name: str, data: dict[str, Any], is_error: bool)
             "message": clean.get("message"),
             "subtotal": (clean.get("cart") or {}).get("subtotal"),
             "total_amount": (clean.get("cart") or {}).get("total_amount"),
+            "items": [
+                {
+                    "dish_id": item.get("dish_id"),
+                    "name": item.get("name"),
+                    "quantity": item.get("quantity"),
+                }
+                for item in ((clean.get("cart") or {}).get("items") or [])
+            ],
             "blocked_reasons": clean.get("blocked_reasons", []),
         }
-    if tool_name == "view_cart":
-        return {
-            "is_empty": clean.get("is_empty"),
-            "subtotal": clean.get("subtotal"),
-            "delivery_fee": clean.get("delivery_fee"),
-            "simulated_charge": clean.get("simulated_charge"),
-            "total_amount": clean.get("total_amount"),
-            "estimated_eta_minutes": clean.get("estimated_eta_minutes"),
-            "requires_high_value_ack": clean.get("requires_high_value_ack"),
-        }
+    if tool_name in ("view_cart", "update_cart_item", "remove_from_cart", "clear_cart"):
+        return _cart_view_summary(clean)
     if tool_name == "preview_order":
         return {
             "total_amount": clean.get("total_amount"),
@@ -445,6 +467,7 @@ async def run_chat_stream(
     seen_calls: set[tuple[str, str]] = set()
     search_calls_made = 0
     zero_match_searches = 0
+    needs_cart_verification = False
     active_model_name = cfg.gemini_model
 
     try:
@@ -482,6 +505,61 @@ async def run_chat_stream(
                     )
 
                     if not turn.tool_calls:
+                        # Guarantee authoritative view_cart verification after every cart mutation.
+                        if needs_cart_verification and step < cfg.agent_max_tool_steps:
+                            yield _sse_event("tool_call", {"tool_name": "view_cart", "arguments": {}})
+                            tv0 = time.monotonic()
+                            vc_raw = await mcp_session.call_tool("view_cart", {})
+                            vc_lat = int((time.monotonic() - tv0) * 1000)
+                            vc_err, vc_parsed = parse_mcp_call_result(vc_raw)
+                            vc_redacted = redact_sensitive(
+                                vc_parsed, extra_secrets=tuple(secrets_to_redact)
+                            )
+                            vc_summary = _summarize_tool_result("view_cart", vc_redacted, vc_err)
+                            vc_status = "error" if vc_err else "ok"
+                            tool_traces.append(
+                                ToolTraceItem(
+                                    tool_name="view_cart",
+                                    arguments={},
+                                    status=vc_status,
+                                    summary=vc_summary,
+                                    latency_ms=vc_lat,
+                                )
+                            )
+                            _persist_tool_message(
+                                session,
+                                conversation.id,
+                                "view_cart",
+                                {},
+                                vc_redacted,
+                                secrets_to_redact,
+                            )
+                            yield _sse_event(
+                                "tool_result",
+                                {
+                                    "tool_name": "view_cart",
+                                    "status": vc_status,
+                                    "summary": vc_summary,
+                                    "latency_ms": vc_lat,
+                                },
+                            )
+                            needs_cart_verification = False
+                            contents.append(
+                                genai_types.Content(
+                                    role="user",
+                                    parts=[
+                                        genai_types.Part.from_text(
+                                            text=(
+                                                "[Authoritative post-mutation view_cart result]: "
+                                                + json.dumps(vc_redacted, ensure_ascii=False)
+                                                + "\nReply concisely using ONLY these verified cart quantities and totals."
+                                            )
+                                        )
+                                    ],
+                                )
+                            )
+                            continue
+
                         reply_text = turn.text or (
                             "I couldn't generate a complete response. Please try rephrasing your request."
                         )
@@ -691,6 +769,19 @@ async def run_chat_stream(
                             search_calls_made += 1
                             if not is_err and int(redacted_parsed.get("total_matches") or 0) == 0:
                                 zero_match_searches += 1
+                        elif (
+                            tool_name == "add_to_cart"
+                            and not is_err
+                            and redacted_parsed.get("status") == "added"
+                        ) or (
+                            tool_name in ("update_cart_item", "remove_from_cart", "clear_cart")
+                            and not is_err
+                        ):
+                            needs_cart_verification = True
+                            # Allow fresh read-only view_cart after any mutation (still blocks duplicate mutations).
+                            seen_calls.discard(("view_cart", "{}"))
+                        elif tool_name in ("view_cart", "preview_order") and not is_err:
+                            needs_cart_verification = False
 
                         tool_traces.append(
                             ToolTraceItem(

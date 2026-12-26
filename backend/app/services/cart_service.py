@@ -37,9 +37,12 @@ from app.services.user_service import get_default_address
 MAX_ITEM_QUANTITY = 50
 
 
-def get_or_create_cart(session: Session, user: User) -> Cart:
+def get_or_create_cart(session: Session, user: User, *, for_update: bool = False) -> Cart:
     """Return the authenticated user's cart, creating an empty row if absent."""
-    cart = session.scalar(select(Cart).where(Cart.user_id == user.id))
+    stmt = select(Cart).where(Cart.user_id == user.id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    cart = session.scalar(stmt)
     if cart is None:
         cart = Cart(user_id=user.id, restaurant_id=None, version=1)
         session.add(cart)
@@ -259,7 +262,7 @@ def add_to_cart(
             safe_alternatives=alternatives,
         )
 
-    cart = get_or_create_cart(session, user)
+    cart = get_or_create_cart(session, user, for_update=True)
 
     # 3. Single-restaurant cart enforcement.
     if cart.restaurant_id is not None and cart.restaurant_id != restaurant.id:
@@ -332,7 +335,7 @@ def update_cart_item(
             status_code=400,
         )
 
-    cart = session.scalar(select(Cart).where(Cart.user_id == user.id))
+    cart = session.scalar(select(Cart).where(Cart.user_id == user.id).with_for_update())
     if cart is None:
         raise AppError("CART_ITEM_NOT_FOUND", "Item not found in cart.", status_code=404)
 
@@ -427,7 +430,7 @@ def remove_cart_item(
 
 def clear_cart(session: Session, user: User) -> CartView:
     """Remove all items from the authenticated user's cart and bump version."""
-    cart = session.scalar(select(Cart).where(Cart.user_id == user.id))
+    cart = session.scalar(select(Cart).where(Cart.user_id == user.id).with_for_update())
     if cart is not None:
         session.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
         cart.restaurant_id = None

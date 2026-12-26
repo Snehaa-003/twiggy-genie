@@ -262,8 +262,10 @@ def test_multiturn_mcp_tool_calling_and_unsafe_dish_refusal(chat_client: TestCli
     cid = t1.json()["conversation_id"]
     assert t1.json()["tool_traces"][0]["tool_name"] == "search_restaurants"
     assert t1.json()["tool_traces"][0]["status"] == "ok"
-    # Verify all 8 MCP tools were converted into Gemini function declarations.
-    assert len(mock.calls[0]["tool_names"]) == 8
+    # Verify all 11 MCP tools (8 core + 3 cart quantity tools) were converted into Gemini declarations.
+    assert len(mock.calls[0]["tool_names"]) == 11
+    for expected in ("update_cart_item", "remove_from_cart", "clear_cart"):
+        assert expected in mock.calls[0]["tool_names"]
 
     t2 = chat_client.post(
         "/api/chat",

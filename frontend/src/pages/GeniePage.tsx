@@ -40,7 +40,14 @@ interface GeniePageProps {
   onGoToOrders: () => void;
 }
 
-const CART_REFRESH_TOOLS = new Set(['add_to_cart', 'view_cart', 'place_order']);
+const CART_REFRESH_TOOLS = new Set([
+  'add_to_cart',
+  'update_cart_item',
+  'remove_from_cart',
+  'clear_cart',
+  'view_cart',
+  'place_order',
+]);
 
 export function GeniePage({
   queuedPrompt,
