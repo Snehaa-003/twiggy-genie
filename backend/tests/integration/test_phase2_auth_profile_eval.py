@@ -373,6 +373,7 @@ def test_eval_token_contract_no_secret_header_and_isolation(
     d1 = r1.json()
     assert d1["token_type"] == "bearer"
     assert d1["expires_in"] == 2 * 3600
+    assert d1["token"] == d1["access_token"]
     assert d1["profile"] == {
         "diet": "jain",
         "allergens": ["gluten", "tree_nut"],
@@ -431,3 +432,81 @@ def test_eval_token_contract_no_secret_header_and_isolation(
     # Disabled endpoint returns 404.
     test_settings.eval_endpoint_enabled = False
     assert client.post("/api/eval/token", json={"diet": "veg", "city": "Delhi"}).status_code == 404
+
+
+def test_eval_token_all_four_diets_invalid_diet_and_cross_user_isolation(
+    client: TestClient, test_settings: Settings
+) -> None:
+    """Verify brief contract across veg/jain/eggetarian/nonveg, alias equality, and isolation."""
+    eval_rate_limiter.reset()
+    cases = [
+        ("veg", "veg", ["peanut"], "Hyderabad", 500),
+        ("jain", "jain", [], "Mumbai", 400),
+        ("eggetarian", "egg", ["dairy"], "Pune", 600),
+        ("nonveg", "nonveg", [], "Bengaluru", 800),
+    ]
+    seen_users: set[str] = set()
+    seen_tokens: set[str] = set()
+    for requested_diet, expected_canonical, allergens, city, budget in cases:
+        res = client.post(
+            "/api/eval/token",
+            json={
+                "diet": requested_diet,
+                "allergens": allergens,
+                "city": city,
+                "budget": budget,
+            },
+        )
+        assert res.status_code == 201, res.text
+        data = res.json()
+        # Backward-compatible dual token contract: both keys carry the exact same JWT.
+        assert "token" in data and "access_token" in data
+        assert data["token"] == data["access_token"]
+        assert data["token_type"] == "bearer"
+        assert data["expires_in"] == 2 * 3600
+        assert data["profile"] == {
+            "diet": expected_canonical,
+            "allergens": allergens,
+            "city": city,
+            "budget": budget,
+        }
+        assert data["default_address"]["city"] == city
+        claims = decode_access_token(data["token"], settings=test_settings)
+        assert claims.scope == "eval"
+        seen_users.add(data["user_id"])
+        seen_tokens.add(data["token"])
+
+    assert len(seen_users) == 4
+    assert len(seen_tokens) == 4
+
+    # Invalid diet values are rejected cleanly with 422.
+    bad = client.post("/api/eval/token", json={"diet": "keto", "city": "Hyderabad"})
+    assert bad.status_code == 422
+
+    # Cross-user isolation: one user's token cannot access another user's address.
+    u1 = client.post("/api/eval/token", json={"diet": "veg", "city": "Hyderabad"}).json()
+    u2 = client.post("/api/eval/token", json={"diet": "eggetarian", "city": "Pune"}).json()
+    addr_id = u1["default_address"]["id"]
+    assert client.delete(f"/api/addresses/{addr_id}", headers=_auth_header(u2["token"])).status_code == 404
+    assert client.get("/api/profile", headers=_auth_header(u2["token"])).json()["id"] == u2["user_id"]
+
+    # Eggetarian restriction check via guardrails: allows veg & egg, blocks nonveg.
+    from app.db.models import Dish
+    from app.services.guardrails import evaluate_dish_safety
+
+    egg_user = User(
+        id=uuid.uuid4(),
+        email="egg@test.local",
+        password_hash="unused",
+        full_name="Egg Tester",
+        city="Pune",
+        diet=u2["profile"]["diet"],
+        allergens=[],
+    )
+    veg_dish = Dish(id="T1", restaurant_id="R1", name="Dal", veg_type="veg", jain_friendly=True, spice_level=1, allergens=[], price=100, prep_minutes=10, rating=4.0)
+    egg_dish = Dish(id="T2", restaurant_id="R1", name="Egg Roll", veg_type="egg", jain_friendly=False, spice_level=1, allergens=["egg"], price=120, prep_minutes=10, rating=4.0)
+    nonveg_dish = Dish(id="T3", restaurant_id="R1", name="Chicken Curry", veg_type="nonveg", jain_friendly=False, spice_level=2, allergens=[], price=200, prep_minutes=15, rating=4.2)
+    assert evaluate_dish_safety(veg_dish, egg_user) == (True, [])
+    assert evaluate_dish_safety(egg_dish, egg_user) == (True, [])
+    is_safe, reasons = evaluate_dish_safety(nonveg_dish, egg_user)
+    assert is_safe is False and "diet_violation:eggetarian_excludes_nonveg" in reasons

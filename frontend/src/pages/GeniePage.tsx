@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiRequest } from '../api/client';
+import { subscribeOrderEvents } from '../api/orderStream';
 import { streamChat } from '../api/sse';
 import { CartSummaryBox } from '../components/CartSummaryBox';
 import { CheckoutPreviewCard } from '../components/CheckoutPreviewCard';
@@ -14,6 +15,8 @@ import type {
   ConversationDetailResponse,
   ConversationListResponse,
   ConversationSummary,
+  OrderListResponse,
+  OrderStatusPushEvent,
   PendingCheckoutView,
   ToolTraceItem,
 } from '../types/api';
@@ -68,10 +71,13 @@ export function GeniePage({
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [debugMode, setDebugMode] = useState(false);
+  const [liveOrderId, setLiveOrderId] = useState<string | null>(null);
+  const [orderUpdates, setOrderUpdates] = useState<OrderStatusPushEvent[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const baseInputBeforeVoiceRef = useRef('');
+  const seenOrderEventIdsRef = useRef<Set<string>>(new Set());
 
   const voice = useVoiceAssistant({
     onTranscriptCommit: (transcript) => {
@@ -104,6 +110,51 @@ export function GeniePage({
   useEffect(() => {
     void loadConversations();
   }, [loadConversations]);
+
+  // Attach to the user's most recent active (non-terminal) order on mount for live SSE tracking (G3).
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<OrderListResponse>('/api/orders?limit=5&offset=0')
+      .then((res) => {
+        if (cancelled) return;
+        const active = res.orders.find(
+          (o) => o.status !== 'DELIVERED' && o.status !== 'CANCELLED',
+        );
+        if (active) {
+          setLiveOrderId((prev) => prev ?? active.order_id);
+        }
+      })
+      .catch(() => {
+        // Non-blocking: live order feed fails softly without disturbing chat.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Subscribe to authenticated SSE order lifecycle updates without interrupting Gemini chat or voice.
+  useEffect(() => {
+    if (!liveOrderId) return;
+    const controller = new AbortController();
+    void subscribeOrderEvents(liveOrderId, {
+      signal: controller.signal,
+      onStatusEvent: (ev) => {
+        if (seenOrderEventIdsRef.current.has(ev.event_id)) {
+          return;
+        }
+        seenOrderEventIdsRef.current.add(ev.event_id);
+        setOrderUpdates((prev) => [...prev, ev]);
+      },
+      onStreamEnd: (end) => {
+        if (end.reason === 'terminal_status') {
+          setLiveOrderId((curr) => (curr === liveOrderId ? null : curr));
+        }
+      },
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [liveOrderId]);
 
   const openConversation = async (convId: string) => {
     if (streaming) return;
@@ -306,6 +357,12 @@ export function GeniePage({
                 );
                 if (evt.data.order_placed) {
                   needsCartRefresh = true;
+                  const placedId = evt.data.order_placed.order_id;
+                  if (typeof placedId === 'string' && placedId) {
+                    seenOrderEventIdsRef.current.clear();
+                    setOrderUpdates([]);
+                    setLiveOrderId(placedId);
+                  }
                 }
                 speak(evt.data.reply, evt.data.message_id);
                 break;
@@ -557,6 +614,38 @@ export function GeniePage({
                 onSendConfirmationMessage={(msg) => void sendMessage(msg)}
               />
             </>
+          )}
+
+          {orderUpdates.length > 0 && (
+            <div className="system-order-updates" role="status" aria-live="polite" aria-label="Live order updates">
+              {orderUpdates.map((ev) => {
+                const statusClass =
+                  ev.status === 'DELIVERED'
+                    ? 'is-delivered'
+                    : ev.status === 'CANCELLED'
+                      ? 'is-cancelled'
+                      : '';
+                return (
+                  <div key={ev.event_id} className={`system-order-update ${statusClass}`}>
+                    <div className="system-order-update-head">
+                      <span className="system-order-pill">System · Live Order Update</span>
+                      <span className="muted" style={{ fontSize: '0.75rem' }}>
+                        {formatDateTime(ev.created_at)}
+                      </span>
+                    </div>
+                    <div>
+                      <strong>{ev.order_number}</strong> — <strong>{ev.status.replace(/_/g, ' ')}</strong>
+                      {ev.note ? `: ${ev.note}` : ''}
+                    </div>
+                    <div>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={onGoToOrders}>
+                        View in Orders
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
 
           <div ref={bottomRef} />

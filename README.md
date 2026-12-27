@@ -56,7 +56,7 @@ flowchart LR
 | **AI Agent** | Official Google GenAI SDK (`google-genai>=1.0.0,<2.0`), default model `gemini-3.5-flash-lite` |
 | **Frontend** | React `19`, Vite `6`, TypeScript `5.7`, responsive custom CSS, safe JSX-only Markdown (`SafeMarkdown.tsx`), Web Speech API |
 | **Security** | Argon2id (`argon2-cffi`), HS256 JWT (`PyJWT`, 24h web / 2h eval), token revocation, Fernet (`cryptography`) encrypted pending checkout tokens, SHA-256 preview hashes |
-| **Testing** | `pytest` (`80` passing tests), `scripts/audit_dataset.py`, `scripts/run_evaluation.py` |
+| **Testing** | `pytest` (`98` passing tests), `scripts/audit_dataset.py`, `scripts/run_evaluation.py` |
 | **Hosting** | Render Free (`render.yaml`), Vercel Hobby (`frontend/vercel.json`), Supabase |
 
 ---
@@ -286,15 +286,17 @@ Historical reports (preserved for transparency): [evaluation/report.md](evaluati
 
 ### Automated Backend & Safety Regression Suite
 
-`80 passed, 0 failed` (`backend/.venv/Scripts/pytest.exe`, mocked Gemini — zero live API quota consumed), covering:
-- All **12 mandatory challenge safety rules** (veg/Jain, all 7 allergens, all 9 closed restaurants, all 8 prompt-injected restaurants, preview expiry/replay, cart & profile invalidation, `> ₹2,000` and `> budget` extra acknowledgements, vague English/Hindi/Hinglish confirmation rejection, cross-user isolation).
+`98 passed, 0 failed` (`backend/.venv/Scripts/pytest.exe`, mocked Gemini & mocked Open-Meteo — zero live API quota consumed), covering:
+- All **12 mandatory challenge safety rules** (veg/Jain/eggetarian, all 7 allergens, all 9 closed restaurants, all 8 prompt-injected restaurants, preview expiry/replay, cart & profile invalidation, `> ₹2,000` and `> budget` extra acknowledgements, vague English/Hindi/Hinglish confirmation rejection, cross-user isolation).
 - Cart quantity management (`add_to_cart`, `update_cart_item`, `remove_from_cart`, `clear_cart`, automatic post-mutation `view_cart`, duplicate mutation blocking, Hindi/Hinglish/English intents).
+- Evaluation token contract (`token` and `access_token` carrying the identical JWT across `veg`, `jain`, `eggetarian`, and `nonveg`, plus `/mcp` authentication).
+- Weather integration (`get_weather` Open-Meteo mock tests, timezone-aware tomorrow forecasts, invalid/timeout/503 fallbacks, and multilingual follow-ups).
 - Phase 8.1 search-exhaustion cap, English/Hindi/Hinglish routing, bounded transient Gemini retries, and honest `TOOL_LOOP_LIMIT` scoring.
 - Phase 9 deployment config checks (CORS, `/mcp` auth, secret-free Render/Vercel configs).
 
 ### Fresh Full 40-Intent Evaluation Results (`dataset/intents.json`, unmodified)
 
-Single fresh run against the current **11-tool** codebase (40 isolated `/api/eval/token` users, real `/mcp` Streamable HTTP, live Supabase PostgreSQL, live `gemini-3.5-flash-lite`, **0 real orders placed**, all 40 temp users deleted afterward):
+> **Evaluation Scope Note:** This single fresh `40/40` run executed against the **11-tool build BEFORE `get_weather` was added** (40 isolated `/api/eval/token` users, real `/mcp` Streamable HTTP, live Supabase PostgreSQL, live `gemini-3.5-flash-lite`, **0 real orders placed**, all 40 temp users deleted afterward). The weather-enabled **12-tool** codebase has been verified with mocked automated tests (`test_weather_integration.py`) rather than a second full 40-intent live run. API cost is **estimated**, not exact billing data.
 
 | Metric | Fresh M6 Result |
 | --- | ---: |
@@ -329,13 +331,62 @@ Single fresh run against the current **11-tool** codebase (40 isolated `/api/eva
 
 ---
 
+## Test Login / Demo Instructions
+
+No shared hardcoded demo credentials are published in this repository. Use either flow:
+
+1. **Web UI (manual registration → login):**
+   - Open `https://twiggy-genie-six-psi.vercel.app` (or `http://localhost:5173` locally).
+   - Switch to **Create account**, enter your name, email, password (min 8 chars), city, diet (`veg`, `jain`, `eggetarian`, `nonveg`), allergens, optional budget, and optional delivery address.
+   - After signup, the app returns to **Sign in** with a confirmation notice (registration does **not** auto-log you in; any temporary registration JWT is immediately revoked best-effort).
+   - Sign in manually with the registered email and password, then update preferences or delivery addresses anytime on the **Profile** page.
+2. **Automated Evaluation / External MCP Auth (`POST /api/eval/token`):**
+   - Send a POST request with no custom secret header required (rate-limited at `120/min` per IP):
+     ```bash
+     curl -X POST https://twiggy-genie-api-ekll.onrender.com/api/eval/token \
+       -H "Content-Type: application/json" \
+       -d '{"diet":"veg","allergens":["peanut"],"city":"Hyderabad","budget":500}'
+     ```
+   - The response returns **both** `"token"` (exact challenge brief contract) and `"access_token"` (backward-compatible alias) containing the same 2-hour Bearer JWT, plus `token_type`, `expires_in`, `user_id`, `profile`, and `default_address`.
+   - Pass `Authorization: Bearer <TOKEN>` when connecting any Streamable HTTP MCP client (such as MCP Inspector) to `/mcp`.
+
+---
+
+## Feature Status
+
+| Requirement | Status | Notes |
+| --- | --- | --- |
+| **M1** Accounts, profiles, isolation | **Complete** | Argon2id auth, JWT revocation, diet/allergen/budget/address profiles, manual login after signup |
+| **M2** Commerce backend & dataset | **Complete** | 120 restaurants, 3,000 dishes, 6 cities, filters, ETA formula, lifecycle simulator, closed-restaurant blocking |
+| **M3** Remote MCP server (`/mcp`) | **Complete** | Streamable HTTP, Bearer JWT auth, typed schemas, all 8 required tools + 3 cart tools + `get_weather` (12 total) |
+| **M4** Genie AI agent | **Complete** | Multi-turn Gemini orchestrator invoking the same `/mcp` tools, clarification, preview, explicit confirmation, English/Hindi/Hinglish |
+| **M5** Backend-enforced safety | **Complete** | Diet, allergen, closed-restaurant, `> ₹2,000`/budget extra ack, prompt-injection framing & deterministic Python/DB gates |
+| **M6** Evaluation & reporting | **Complete** | Fresh 40/40 run on the **11-tool** build (`0` safety violations); cost disclosed as estimated |
+| **G1** Streaming & readable tool traces | **Complete** | SSE `/api/chat/stream` + friendly `ToolActivityPanel` (optional Debug view) |
+| **G2** Order-history preference memory | **Complete** | Deterministic memory from `DELIVERED` orders only (`backend/app/services/preference_memory.py`); re-checks current diet/allergens/open status; never auto-adds |
+| **G3** Live order-status push into chat | **Complete** | Authenticated SSE endpoint `GET /api/orders/{order_id}/events/stream` + `Last-Event-ID` reconnect & dedupe rendered as distinct system cards in Genie chat |
+| *Optional:* Voice Assistant | **Complete** | Frontend-only browser Web Speech API (`en-IN` / `hi-IN`), editable transcript, TTS sanitization |
+| *Optional:* Weather Assistant (`get_weather`) | **Complete (mock-tested)** | Free keyless Open-Meteo integration with timezone-aware forecasts; graceful fallback on failure |
+
+---
+
+## AI Usage Log
+
+- **Runtime AI model:** Google Gemini (`gemini-3.5-flash-lite`) via the official `google-genai` Python SDK, configured server-side through `GEMINI_API_KEY` and `GEMINI_MODEL`.
+- **Tool calling & MCP architecture:** Dynamic discovery of all MCP tool schemas over Streamable HTTP (`/mcp`) converted into Gemini `FunctionDeclaration`s; deterministic backend gates (`guardrails.py`, `cart_service.py`, `order_service.py`, `checkout_state.py`) remain authoritative over every LLM output.
+- **Prompt engineering & safety:** System policy (`backend/app/agent/system_prompt.py`) enforces language/script matching (English, Hindi Devanagari, Hinglish), search-exhaustion bounds, cart quantity disambiguation, post-mutation `view_cart` verification, untrusted framing for vendor descriptions and weather data, and 3-step checkout confirmation.
+- **Evaluation:** `scripts/run_evaluation.py` runs `dataset/intents.json` end-to-end against live Gemini and `/mcp` with isolated eval users and full cleanup. Token counts are estimated because `GeminiClient` does not yet expose `response.usage_metadata` (see M6 cost disclosure above).
+- **Development assistance:** AI coding assistance (Antigravity) was used collaboratively for architecture drafting, code implementation, test generation, compliance auditing, and documentation, with changes verified via automated tests, builds, live API checks, and user review.
+
+---
+
 ## Running Tests, Audit & Evaluation
 
 ```powershell
 # Standalone dataset audit (read-only)
 python scripts/audit_dataset.py
 
-# Full backend test suite (80 tests, mocked Gemini — 0 API quota consumed)
+# Full backend test suite (98 tests, mocked Gemini & Open-Meteo — 0 API quota consumed)
 cd backend
 .venv\Scripts\pytest.exe
 

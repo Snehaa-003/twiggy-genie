@@ -107,8 +107,13 @@ class EvalProfileEcho(BaseModel):
 
 
 class EvalTokenResponse(BaseModel):
-    """Bearer token response returned by POST /api/eval/token."""
+    """Bearer token response returned by POST /api/eval/token.
 
+    Exposes both ``token`` (exact challenge brief contract) and ``access_token``
+    (backward-compatible OAuth-style alias) carrying the exact same JWT.
+    """
+
+    token: str
     access_token: str
     token_type: Literal["bearer"] = "bearer"
     expires_in: int

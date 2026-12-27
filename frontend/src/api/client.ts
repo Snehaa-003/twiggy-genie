@@ -23,6 +23,12 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
+export function notifyUnauthorized(): void {
+  if (unauthorizedHandler) {
+    unauthorizedHandler();
+  }
+}
+
 export function getApiBaseUrl(): string {
   return BASE_URL;
 }

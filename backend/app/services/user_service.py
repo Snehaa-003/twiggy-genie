@@ -397,6 +397,7 @@ def provision_eval_user(
 
     token, _jti, expires_in = create_access_token(user.id, scope="eval", settings=settings)
     return EvalTokenResponse(
+        token=token,
         access_token=token,
         expires_in=expires_in,
         user_id=user.id,

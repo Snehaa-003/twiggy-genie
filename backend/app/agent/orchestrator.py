@@ -46,6 +46,7 @@ from app.agent.mcp_client import (
     parse_mcp_call_result,
 )
 from app.agent.system_prompt import build_system_instruction
+from app.services.preference_memory import build_preference_memory, format_memory_for_prompt
 from app.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.security import redact_sensitive
@@ -505,6 +506,9 @@ async def run_chat_stream(
                 listed = await mcp_session.list_tools()
                 declarations = mcp_tools_to_gemini_declarations(listed.tools)
 
+                # Build deterministic G2 preference memory once per turn from DELIVERED orders only.
+                pref_summary = format_memory_for_prompt(build_preference_memory(session, user))
+
                 for step in range(cfg.agent_max_tool_steps + 1):
                     # Refresh system instruction dynamically so checkout stage stays exact.
                     pending_now, _ = get_valid_pending_checkout(session, conversation.id, user)
@@ -513,6 +517,7 @@ async def run_chat_stream(
                         pending_now,
                         latest_user_message=user_message,
                         prior_user_messages=prior_user_texts,
+                        preference_summary=pref_summary,
                     )
 
                     turn: ModelTurnResult = await llm.generate(

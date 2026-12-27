@@ -209,6 +209,16 @@ export interface OrderItemSnapshot {
   line_total: number;
 }
 
+export interface OrderStatusPushEvent {
+  event_id: string;
+  order_id: string;
+  order_number: string;
+  status: string;
+  note?: string | null;
+  created_at: string;
+  is_terminal: boolean;
+}
+
 export interface OrderEventView {
   status: OrderStatus;
   note?: string | null;

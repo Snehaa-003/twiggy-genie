@@ -172,7 +172,9 @@ def _mint_eval_token(base_url: str, **profile) -> tuple[str, str]:
     res = httpx.post(f"{base_url}/api/eval/token", json=body, timeout=5.0)
     assert res.status_code == 201, res.text
     data = res.json()
-    return data["access_token"], data["user_id"]
+    # Both `token` (brief contract) and `access_token` (backward-compatible) must match.
+    assert data["token"] == data["access_token"]
+    return data["token"], data["user_id"]
 
 
 def test_mcp_auth_rejects_missing_malformed_expired_revoked_and_wrong_scope(

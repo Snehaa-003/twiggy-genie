@@ -31,7 +31,7 @@ Twiggy Genie is an AI-powered, safety-enforced food ordering platform built on a
 | **AI Agent** | Official `google-genai` SDK, default model `gemini-3.5-flash-lite` |
 | **Frontend + Voice** | React `19`, Vite `6`, TypeScript `5.7`, custom CSS, JSX-only Markdown (`SafeMarkdown.tsx`), browser **Web Speech API** (`SpeechRecognition` + `speechSynthesis`) |
 | **Auth & Security** | Argon2id (`argon2-cffi`), HS256 JWT (`PyJWT`), token revocation, Fernet (`cryptography`), SHA-256 preview hashes |
-| **Testing & Eval** | `pytest` (`80` passing tests), `scripts/audit_dataset.py`, `scripts/run_evaluation.py` |
+| **Testing & Eval** | `pytest` (`98` passing tests), `scripts/audit_dataset.py`, `scripts/run_evaluation.py` |
 
 ### Non-Negotiable Design Invariants
 
@@ -182,7 +182,7 @@ twiggy-genie/
 │   │   │   └── eval.py                     # POST /api/eval/token
 │   │   └── seed/
 │   │       └── seed_dataset.py             # Idempotent seeder preserving original IDs
-│   └── tests/                              # 80 passing pytest tests
+│   └── tests/                              # 98 passing pytest tests
 │       ├── conftest.py
 │       ├── unit/
 │       │   ├── test_phase1_db_and_seed.py
@@ -476,9 +476,9 @@ stateDiagram-v2
 ## 9. Dataset & Evaluation Architecture
 
 - **Audit script:** `scripts/audit_dataset.py` (read-only verification of counts, IDs, duplicates, 9 closed restaurants, 8 injections, 40 intents).
-- **Automated backend suite:** `backend/.venv/Scripts/pytest.exe` — **`80 passed, 0 failed`** (zero live Gemini quota consumed), covering unit tests (DB, seeding, services, deploy config) and integration tests (auth/eval isolation, REST API, Streamable HTTP `/mcp`, Gemini orchestration, all 12 safety regression rules, Phase 8.1 refinements, and cart quantity management).
+- **Automated backend suite:** `backend/.venv/Scripts/pytest.exe` — **`98 passed, 0 failed`** (zero live Gemini/Open-Meteo quota consumed), covering unit tests (DB, seeding, services, deploy config) and integration tests (auth/eval contract incl. `token` + `access_token` and all 4 diets, REST API, Streamable HTTP `/mcp`, Gemini orchestration, all 12 safety regression rules, Phase 8.1 refinements, cart quantity management, weather integration, and G2/G3 preference memory + live order SSE).
 - **Live 40-intent runner:** `scripts/run_evaluation.py` executes all 40 intents from `dataset/intents.json` against the embedded FastAPI + `/mcp` server, live Supabase PostgreSQL, and `gemini-3.5-flash-lite` using isolated `/api/eval/token` accounts, zero real orders, guaranteed `finally` cleanup, and strict outcome separation (`pass`, `task_failure` incl. `TOOL_LOOP_LIMIT`, `safety_violation`, `infrastructure_error`).
-- **Latest Fresh M6 Results** ([m6_evaluation_report.md](evaluation/m6_evaluation_report.md), [m6_fresh_report.md](evaluation/m6_fresh_report.md), [m6_fresh_report.json](evaluation/m6_fresh_report.json)): **`40/40 passed`**, `0` task failures, `0` safety violations, `0` infrastructure errors, `61` total / **`1.52`** avg MCP tool calls, **`15,153.8 ms`** avg latency, **`~$0.02`** estimated API cost (`$0.017510` using the runner's `1,450` base input-token estimate calibrated for the earlier 8-tool setup — **not** exact billing data), `0` eval orders placed, `0` leftover eval users, catalog intact (`120` restaurants / `3,000` dishes).
+- **Latest Fresh M6 Results** ([m6_evaluation_report.md](evaluation/m6_evaluation_report.md), [m6_fresh_report.md](evaluation/m6_fresh_report.md), [m6_fresh_report.json](evaluation/m6_fresh_report.json)): **`40/40 passed`**, `0` task failures, `0` safety violations, `0` infrastructure errors, `61` total / **`1.52`** avg MCP tool calls, **`15,153.8 ms`** avg latency, **`~$0.02`** estimated API cost (`$0.017510` using the runner's `1,450` base input-token estimate calibrated for the earlier 8-tool setup — **not** exact billing data), `0` eval orders placed, `0` leftover eval users, catalog intact (`120` restaurants / `3,000` dishes). *Scope note:* this fresh run evaluated the **11-tool build before `get_weather` was added**; `get_weather` is covered by mocked automated tests (`test_weather_integration.py`).
 - **Known dataset gaps (preserved unmodified):** `0` soy-free Chinese dishes (`#10, #17, #24, #31, #38`), `0` Biryani restaurants in Bengaluru/Delhi/Pune (`#5, #15, #29`), `0` Desserts restaurants in Mumbai/Hyderabad/Chennai (`#20, #34`), and `"Spice House 7"` absent (`#6`; `R007` is injected `Dosa Junction 7`).
 
 ---
@@ -489,3 +489,18 @@ stateDiagram-v2
 - **Frontend (Vercel Hobby via `frontend/vercel.json`):** `rootDir: frontend`, `npm run build`, output `dist`, single env var `VITE_API_BASE_URL=https://twiggy-genie-api-ekll.onrender.com`.
 - **CORS:** `Settings.cors_origins` parses comma-separated `FRONTEND_ORIGIN` values (strips whitespace and trailing slashes, excludes bare `*`), and `CORSMiddleware` exposes `Mcp-Session-Id`. Production is configured for `https://twiggy-genie-six-psi.vercel.app`.
 - **Free-tier operational note:** Render Free spins down after ~15 minutes of inactivity (~50s wake-up latency on the first request).
+
+---
+
+## 11. Trade-offs & Current Limitations
+
+| Choice | Why Chosen | Trade-off / Limitation |
+| --- | --- | --- |
+| **FastAPI + React/Vite** | Lightweight, strongly typed Python/TypeScript stack with native async SSE, OpenAPI docs, and fast builds | Separate frontend and backend deployments require explicit CORS (`FRONTEND_ORIGIN`) wiring |
+| **Supabase PostgreSQL** | Managed Postgres with real row-level locking (`FOR UPDATE`), `UNIQUE` replay prevention, and zero local DB maintenance | Free-tier connection pooler (`:6543`) requires disabling server-side prepared statements; tests run on SQLite |
+| **Google Gemini (`gemini-3.5-flash-lite`) + official Python MCP SDK** | Free-tier-friendly tool calling paired with standards-compliant MCP schemas shared across web and external clients | `GeminiClient` does not yet expose `response.usage_metadata`, so M6 API cost is estimated rather than exact billing |
+| **Streamable HTTP (`stateless_http=True`, `json_response=True`)** | Clean remote MCP deployment on a single Render web service with Bearer JWT isolation | In-process `ASGITransport` keeps latency low for Genie, while external clients pay Render HTTPS overhead; Claude Desktop/Cursor untested |
+| **Render Free tier** | Zero-cost public HTTPS hosting for API + `/mcp` | Idle instances spin down after ~15 minutes, adding ~50s cold-start latency on the first request |
+| **Browser-native Web Speech API (Voice)** | Zero cost, no uploaded/stored audio, works with existing chat/SSE and confirmation gates | Best in Chrome/Edge; Hindi voice naturalness depends on OS/browser-installed `hi-IN` voices (fallback `en-US` voices sound unnatural on Devanagari) |
+| **Open-Meteo weather (`get_weather`)** | Free, keyless, timezone-aware current + tomorrow forecast with graceful error fallback | Public API without SLA; weather text is returned in English and translated by Gemini; covered by mocked tests rather than the 40-intent M6 run |
+| **Good-to-have scope (`G1`–`G3`)** | Full G1–G3 coverage built on existing tables (zero migrations) | **G1** (SSE + tool traces), **G2** (deterministic `DELIVERED`-only preference memory), and **G3** (live order SSE push with `Last-Event-ID` reconnect) are all complete; G3 uses short-lived DB polling per SSE stream rather than a broker/WebSocket |
