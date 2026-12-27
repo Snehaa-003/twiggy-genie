@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { apiRequest, getStoredToken, storeToken } from '../api/client';
+import { apiRequest, getApiBaseUrl, getStoredToken, storeToken } from '../api/client';
 import { registerSseAuthExpired } from '../api/sse';
 import type { LoginRequest, RegisterRequest, TokenResponse, UserProfileView } from '../types/api';
 
@@ -70,8 +70,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       body: payload,
       auth: false,
     });
-    storeToken(data.access_token);
-    setUser(data.user);
+    // Never store the registration JWT or auto-login; best-effort revoke it immediately.
+    if (data.access_token) {
+      try {
+        await fetch(`${getApiBaseUrl()}/api/auth/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${data.access_token}` },
+        });
+      } catch {
+        // Ignore network errors during best-effort revocation of unused token.
+      }
+    }
   }, []);
 
   const logout = useCallback(async () => {

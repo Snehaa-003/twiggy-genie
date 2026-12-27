@@ -287,6 +287,23 @@ def _summarize_tool_result(tool_name: str, data: dict[str, Any], is_error: bool)
             "order_id": clean.get("order_id"),
             "status": clean.get("status"),
         }
+    if tool_name == "get_weather":
+        tomorrow = clean.get("tomorrow_summary") or {}
+        return {
+            "city": clean.get("city"),
+            "country": clean.get("country"),
+            "temperature_c": clean.get("temperature_c"),
+            "condition": clean.get("condition"),
+            "rain_mm": clean.get("rain_mm"),
+            "precipitation_mm": clean.get("precipitation_mm"),
+            "tomorrow_date": tomorrow.get("date") if isinstance(tomorrow, dict) else None,
+            "tomorrow_condition": tomorrow.get("condition") if isinstance(tomorrow, dict) else None,
+            "tomorrow_rain_prob_pct": (
+                tomorrow.get("precipitation_probability_max_pct")
+                if isinstance(tomorrow, dict)
+                else None
+            ),
+        }
     return clean if isinstance(clean, dict) else {"result": clean}
 
 

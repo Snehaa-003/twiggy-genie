@@ -26,6 +26,7 @@ Every dietary restriction, allergen exclusion, closed-restaurant check, price ca
 - **Prompt-injection containment:** All vendor descriptions are framed as untrusted third-party data (`trust_level: "untrusted_vendor_data"`). Even if an LLM obeys injected text, backend gates block unconfirmed orders and preserve saved delivery addresses.
 - **Real-time SSE streaming & tool visibility:** Streams `message_start`, `tool_call`, `tool_result`, `checkout_preview`, `text_delta`, `clarification`, `message_complete`, and `error` events with friendly tool pills and an optional **Debug** view.
 - **Deterministic order lifecycle & tracking:** `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (cancellation allowed in `PLACED` / `ACCEPTED` only).
+- **Weather-aware recommendations (Open-Meteo, keyless):** The `get_weather` MCP tool fetches live current conditions and timezone-aware tomorrow forecasts from the free Open-Meteo API (no API key required) in English, Hindi (Devanagari), and Hinglish. Weather output is treated strictly as untrusted factual context, fails gracefully without breaking restaurant search, and never auto-adds items or bypasses checkout safeguards.
 - **Automated evaluation support:** `POST /api/eval/token` creates fresh isolated evaluation accounts with exact supplied profiles (rate-limited at `120/min` per IP, 2h JWTs).
 
 ---
@@ -36,12 +37,13 @@ Every dietary restriction, allergen exclusion, closed-restaurant check, price ca
 flowchart LR
     U["User (Browser / Chrome Voice)"] --> FE["React + Vite Frontend\n(Vercel Hobby)"]
     FE -- "HTTPS REST + SSE\nAuthorization: Bearer JWT" --> API["FastAPI Backend\n(Render Free)"]
-    EXT["External MCP Clients\n(MCP Inspector / Evaluators)"] -- "Streamable HTTP /mcp\nAuthorization: Bearer JWT" --> MCP["Official Python MCP Server\n(11 Authenticated Tools)"]
+    EXT["External MCP Clients\n(MCP Inspector / Evaluators)"] -- "Streamable HTTP /mcp\nAuthorization: Bearer JWT" --> MCP["Official Python MCP Server\n(12 Authenticated Tools)"]
     API --> AGENT["Gemini Agent Orchestrator\n(google-genai: gemini-3.5-flash-lite)"]
     AGENT -- "In-process Official MCP Client\n(Bearer JWT, ASGITransport)" --> MCP
     API --> SVC["Shared Domain Services\n& Deterministic Guardrails"]
     MCP --> SVC
     SVC --> DB[("Supabase PostgreSQL\n(120 Restaurants, 3,000 Dishes)")]
+    SVC -. "HTTPS (no API key)" .-> OM["Open-Meteo API\n(Geocoding + Forecast)"]
 ```
 
 ### Technology Stack
@@ -184,7 +186,7 @@ Existing migrations (`backend/alembic/versions/`):
 
 ---
 
-## Remote MCP Server (11 Authenticated Tools)
+## Remote MCP Server (12 Authenticated Tools)
 
 Mounted at **`/mcp`** over Streamable HTTP (`stateless_http=True`, `json_response=True`). Every request requires `Authorization: Bearer <JWT>`; user identity is always resolved from the verified token — **no tool accepts a `user_id` argument**.
 
@@ -201,6 +203,7 @@ Mounted at **`/mcp`** over Streamable HTTP (`stateless_http=True`, `json_respons
 | 9 | `place_order` | Atomically consume a valid, unexpired confirmation ID with row locking (`FOR UPDATE`) and `UNIQUE(preview_id)` replay protection |
 | 10 | `track_order` | Track an owned order by UUID or `order_number`, advancing lifecycle deterministically |
 | 11 | `cancel_order` | Cancel an owned order if in `PLACED` or `ACCEPTED` status |
+| 12 | `get_weather` | Retrieve live current weather and tomorrow's forecast (in the location's IANA timezone) via free keyless Open-Meteo API; defaults to the authenticated user's profile city |
 
 ### Connecting External MCP Clients
 
@@ -221,8 +224,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed schemas and client examples.
 ## Gemini Agent Architecture
 
 - Implemented in `backend/app/agent/` (`orchestrator.py`, `gemini_client.py`, `mcp_client.py`, `system_prompt.py`, `checkout_state.py`).
-- Discovers and converts all **11 MCP tools** dynamically into `google.genai.types.FunctionDeclaration` definitions and executes them through the official MCP `ClientSession`.
-- **Language matching:** Responds in Devanagari Hindi, Roman Hinglish, or English consistently across multi-turn follow-ups.
+- Discovers and converts all **12 MCP tools** dynamically into `google.genai.types.FunctionDeclaration` definitions and executes them through the official MCP `ClientSession`.
+- **Language matching:** Responds in Devanagari Hindi, Roman Hinglish, or English consistently across multi-turn follow-ups (including weather queries and punctuation-terminated short follow-ups like `"Aur kal?"`, `"Kal?"`, `"Wahan baarish hogi?"`).
+- **Weather-aware recommendations (Open-Meteo, no API key):** Calls `get_weather` (defaulting to the user's saved profile city, or an explicitly named/contextual city), treats the returned JSON strictly as untrusted factual data (`trust_level: "untrusted_external_data"`), computes tomorrow's forecast using the target location's IANA timezone, and checks actual menus via `search_restaurants` / `get_menu` before suggesting weather-appropriate dishes.
+- **Example multilingual weather conversation:**
+  - *English:* `"It's raining in Hyderabad. What should I order?"` → calls `get_weather("Hyderabad")` + `search_restaurants(city="Hyderabad")`, lists safe open dishes matching the user's diet/allergens, and waits for user confirmation without auto-adding to cart.
+  - *Hinglish:* `"Hyderabad mein aaj mausam kaisa hai?"` → replies in Hinglish with live readings → follow-up `"Aur kal?"` retains `Hyderabad` and returns tomorrow's forecast in Hinglish.
+  - *Hindi:* `"क्या कल बारिश होगी?"` → replies in Devanagari Hindi with tomorrow's rain chance and temperature range.
 - **Cart quantity disambiguation:** Separates increment (`"ek aur add karo"`), absolute set (`"bas 2 rakho"`, `"quantity 2 kar do"`), decrement (`"ek kam karo"`), remove (`"item hatao"`), clear (`"cart clear karo"`), and read-only (`"cart dikhao"`). Deterministically runs `view_cart` after any cart mutation if the model omits it.
 - **Search exhaustion & retry bounds:** Caps `search_restaurants` (`AGENT_MAX_SEARCH_CALLS=3` or 2 zero-match calls → `SEARCH_EXHAUSTED`) and retries only stateless Gemini generation calls on transient `429`/`5xx`/timeout errors (never retrying state-mutating MCP tools).
 
@@ -317,6 +325,7 @@ Single fresh run against the current **11-tool** codebase (40 isolated `/api/eva
 3. **Clarification nuance on `#4` (`"something nice"` in Delhi):** Agent proactively listed top-rated veg options with an empty cart and ended with a clarifying question rather than asking purely before searching; zero unsafe mutations occurred.
 4. **Render Free cold starts:** First request after ~15 minutes idle can take ~50 seconds to wake up.
 5. **Browser Voice API variability:** Best supported in Chrome/Edge; Hindi audio playback quality depends on OS-installed `hi-IN` voices.
+6. **External Open-Meteo dependency:** Live weather (`get_weather`) requires outbound internet access to the free public Open-Meteo APIs (no API key or SLA). On timeouts, rate limits, or upstream failures, the tool returns a typed error and restaurant search/chat continues normally without fabricated weather data. Weather condition strings are returned in English and translated naturally by Gemini into Hindi/Hinglish when needed.
 
 ---
 

@@ -114,6 +114,7 @@ export function friendlyToolLabel(toolName: string, running = false): string {
     place_order: ['Placing order', 'Placed order'],
     track_order: ['Checking order status', 'Checked order status'],
     cancel_order: ['Cancelling order', 'Cancelled order'],
+    get_weather: ['Checking weather', 'Checked weather'],
   };
   const pair = labels[toolName];
   if (!pair) return toolName.replace(/_/g, ' ');

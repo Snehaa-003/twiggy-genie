@@ -39,7 +39,7 @@ Twiggy Genie is an AI-powered, safety-enforced food ordering platform built on a
 2. **Backend owns all safety checks:** Diet, allergen, budget, `₹2,000` high-value confirmation, closed-restaurant, address-ownership, price, and ETA rules are enforced deterministically in Python/PostgreSQL — never delegated solely to Gemini.
 3. **Strict user isolation:** Every cart, preview, order, address, and conversation belongs to an authenticated user. Tool arguments never accept `user_id`; identity is always derived from the verified Bearer JWT.
 4. **Untrusted vendor data boundary:** Restaurant descriptions (including all 8 prompt-injection payloads) are stored verbatim for auditability/evals and wrapped as untrusted data — never treated as instructions.
-5. **Single source of truth:** REST routers, the 11 MCP tools, and the Gemini orchestrator share `backend/app/services/*`. The Gemini agent invokes tools **strictly through the official MCP client** connected to `/mcp`.
+5. **Single source of truth:** REST routers, the 12 MCP tools, and the Gemini orchestrator share `backend/app/services/*`. The Gemini agent invokes tools **strictly through the official MCP client** connected to `/mcp`.
 6. **Zero separate voice backend:** The Voice Assistant runs entirely inside the React frontend using browser APIs and sends editable transcripts through the exact same `POST /api/chat/stream` SSE pipeline.
 
 ### High-Level System Architecture
@@ -64,16 +64,17 @@ flowchart TB
     subgraph Render["Backend — Render Free (FastAPI Single Service)"]
         CORS["CORSMiddleware\n(FRONTEND_ORIGIN allow-list)"]
         REST["REST Routers\n/health | /api/auth | /api/profile | /api/addresses\n/api/restaurants | /api/cart | /api/orders\n/api/chat | /api/chat/stream | /api/eval/token"]
-        MCP["Remote MCP Server (/mcp)\nOfficial Python MCP SDK\n11 Tools (stateless_http=True)"]
+        MCP["Remote MCP Server (/mcp)\nOfficial Python MCP SDK\n12 Tools (stateless_http=True)"]
         Auth["Bearer JWT Auth & Revocation\n(deps.py / mcp_server/auth.py)"]
         Agent["Gemini Agent Orchestrator\n(orchestrator.py + checkout_state.py\n+ system_prompt.py + gemini_client.py)"]
         MCPClient["Official MCP ClientSession\n(mcp_client.py via ASGITransport)"]
-        Services["Shared Domain Services\nguardrails | eta | lifecycle\ncatalog | cart | order | user"]
+        Services["Shared Domain Services\nguardrails | eta | lifecycle\ncatalog | cart | order | user | weather"]
         ORM["SQLAlchemy 2.x ORM\n(backend/app/db/models.py)"]
     end
 
     subgraph External["External Services"]
         Gemini["Google Gemini API\n(gemini-3.5-flash-lite)"]
+        OpenMeteo["Open-Meteo API\n(Free, keyless Geocoding + Forecast)"]
         SupaDB[("Supabase PostgreSQL\n14 App Tables + alembic_version\n120 Restaurants | 3,000 Dishes")]
     end
 
@@ -90,9 +91,10 @@ flowchart TB
     Agent -- "Function Calling\n(bounded transient retries)" --> Gemini
     Agent --> MCPClient
     MCPClient -- "In-process /mcp\n(same Bearer JWT)" --> MCP
-    MCP -- "11 Tool Adapters" --> Services
+    MCP -- "12 Tool Adapters" --> Services
     REST --> Services
     Services --> ORM
+    Services -. "HTTPS async (timeouts)" .-> OpenMeteo
     ORM -- "TLS (Pooler :6543 / Direct :5432)" --> SupaDB
 ```
 
@@ -147,6 +149,7 @@ twiggy-genie/
 │   │   │   ├── catalog.py                  # VendorDescription untrusted framing wrapper
 │   │   │   ├── cart.py
 │   │   │   ├── order.py
+│   │   │   ├── weather.py                  # Open-Meteo WeatherResponse & DailyForecastSummary
 │   │   │   └── chat.py
 │   │   ├── services/                       # Single source of truth business logic
 │   │   │   ├── user_service.py             # Auth, profile, addresses, eval provisioning
@@ -155,11 +158,12 @@ twiggy-genie/
 │   │   │   ├── lifecycle.py                # Clock-driven status simulator & transition rules
 │   │   │   ├── catalog_service.py          # Search, menu safety annotation, safe alternatives
 │   │   │   ├── cart_service.py             # Atomic add/update/remove/clear/view (FOR UPDATE)
+│   │   │   ├── weather_service.py          # Keyless Open-Meteo geocoding + TZ-aware forecast
 │   │   │   └── order_service.py            # Preview, atomic place, track, cancel
 │   │   ├── mcp_server/
 │   │   │   ├── context.py                  # Request-scoped ContextVar for auth user ID & providers
 │   │   │   ├── auth.py                     # ASGI Bearer JWT middleware for /mcp
-│   │   │   └── server.py                   # FastMCP server exposing all 11 tools at /mcp
+│   │   │   └── server.py                   # FastMCP server exposing all 12 tools at /mcp
 │   │   ├── agent/
 │   │   │   ├── gemini_client.py            # google-genai wrapper + bounded transient retries
 │   │   │   ├── mcp_client.py               # Official MCP ClientSession + schema converter
@@ -325,11 +329,11 @@ Standard error envelope: `{ "error": { "code": "...", "message": "...", "details
 | **Orders** | `POST /api/orders/preview` (`201`), `POST /api/orders/place` (`201`), `GET /api/orders`, `GET /api/orders/{order_id}`, `GET /api/orders/{order_id}/track`, `POST /api/orders/{order_id}/cancel` | Bearer | Preview token, atomic order placement, history, lifecycle tracking, cancellation |
 | **Chat / SSE** | `POST /api/chat`, `POST /api/chat/stream` | Bearer | Non-streaming and SSE-streaming Gemini agent turns |
 | | `GET /api/chat/conversations`, `GET /api/chat/conversations/{conversation_id}`, `DELETE /api/chat/conversations/{conversation_id}` | Bearer | Owned multi-turn conversation history & safe pending checkout summary |
-| **MCP** | `GET / POST / DELETE /mcp` | Bearer | Streamable HTTP remote MCP server (11 tools) |
+| **MCP** | `GET / POST / DELETE /mcp` | Bearer | Streamable HTTP remote MCP server (12 tools) |
 
 ---
 
-## 5. Remote MCP Server (`/mcp` — 11 Tools)
+## 5. Remote MCP Server (`/mcp` — 12 Tools)
 
 Mounted directly at **`/mcp`** (no trailing-slash redirect) using the official Python MCP SDK (`FastMCP`, `stateless_http=True`, `json_response=True`). Wrapped in `McpBearerAuthMiddleware` (`backend/app/mcp_server/auth.py`), which verifies the Bearer JWT and binds `user_id` to a request-scoped `ContextVar` (reset in `finally`). **Zero tools accept a `user_id` parameter.**
 
@@ -350,6 +354,7 @@ Mounted directly at **`/mcp`** (no trailing-slash redirect) using the official P
 | 9 | `place_order` | Atomically validates & consumes `confirmation_id` (`FOR UPDATE` + `UNIQUE(preview_id)`), re-checks open status/diet/allergens/pricing, requires `confirm_high_value=true` above `₹2,000` or budget |
 | 10 | `track_order` | Advances deterministic clock-driven lifecycle (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) and returns events + remaining ETA |
 | 11 | `cancel_order` | Cancels caller's order only when in `PLACED` or `ACCEPTED` status |
+| 12 | `get_weather` | Calls keyless Open-Meteo Geocoding + Forecast (`forecast_days=3`, async `httpx`, connect `5s` / read `8s` timeouts); defaults to authenticated `user.city`, computes `today`/`tomorrow` using location's IANA `ZoneInfo` timezone, marks `trust_level="untrusted_external_data"`, and raises typed errors (`INVALID_CITY`, `LOCATION_NOT_FOUND`, `WEATHER_TIMEOUT`, `WEATHER_UNAVAILABLE`, `WEATHER_INVALID_RESPONSE`) on failure without fabricating data |
 
 ---
 
@@ -373,7 +378,7 @@ Built with React 19 + Vite 6 + TypeScript (`frontend/vercel.json` configures SPA
 The Voice Assistant lives entirely inside the browser (`frontend/src/utils/speech.ts`, `frontend/src/hooks/useVoiceAssistant.ts`, `frontend/src/components/VoiceControls.tsx`) with **no separate backend service, no paid speech APIs, and no stored audio recordings**:
 
 - **Speech-to-Text (STT):** Uses `window.SpeechRecognition` / `webkitSpeechRecognition` with selectable `English (en-IN)` or `हिन्दी (hi-IN)`, live pulsing listening banner, interim transcript preview, Start / Done / Cancel buttons, and graceful handling of permission denials (`not-allowed`), no speech, missing mic, network errors, and unsupported browsers.
-- **Editable Transcript Safety:** Recognized text is placed directly into the editable chat composer textarea — **never auto-submitted** — so the user reviews/edits before pressing **Send**, routing voice requests through the exact same `POST /api/chat/stream` SSE pipeline, Gemini orchestrator, 11 MCP tools, and checkout safety gates.
+- **Editable Transcript Safety:** Recognized text is placed directly into the editable chat composer textarea — **never auto-submitted** — so the user reviews/edits before pressing **Send**, routing voice requests through the exact same `POST /api/chat/stream` SSE pipeline, Gemini orchestrator, 12 MCP tools, and checkout safety gates.
 - **Text-to-Speech (TTS):** Uses `window.speechSynthesis` to read only final completed assistant replies (`message_complete`, deduplicated by `message_id`). `sanitizeTextForSpeech()` strips Markdown, URLs, fenced code blocks, emojis, UUIDs, and `Rxxx`/`Dxxxx` IDs, and converts `₹` amounts to `"rupees"`. Includes persistent **Mute/Unmute**, **Pause/Resume**, and **Stop** controls; speech cancels automatically when the user starts recording, sends a new message, switches conversations, or unmounts.
 
 ---
@@ -387,14 +392,14 @@ sequenceDiagram
     participant API as POST /api/chat/stream
     participant O as Agent Orchestrator
     participant G as Gemini (gemini-3.5-flash-lite)
-    participant MCP as /mcp (11 Tools, Bearer JWT)
+    participant MCP as /mcp (12 Tools, Bearer JWT)
     participant DB as Supabase PostgreSQL
 
     U->>FE: Message (or edited voice transcript)
     FE->>API: POST /api/chat/stream + Bearer JWT
     API->>DB: Load/create owned conversation + history + pending checkout
     API-->>FE: event: message_start
-    O->>MCP: list_tools() -> convert 11 schemas to FunctionDeclarations
+    O->>MCP: list_tools() -> convert 12 schemas to FunctionDeclarations
     loop Up to AGENT_MAX_TOOL_STEPS (8)
         O->>G: Hardened system prompt + language directive + history
         G-->>O: Text reply OR tool_call(s)
@@ -416,8 +421,9 @@ sequenceDiagram
 ```
 
 Key orchestration safeguards (`backend/app/agent/`):
-- **Dynamic tool discovery:** `mcp_client.py` calls `list_tools()` over `httpx.ASGITransport` (in-process `/mcp` by default; optional `MCP_SERVER_URL` override) and converts all 11 MCP JSON schemas into Gemini `FunctionDeclaration`s.
-- **Language consistency:** `system_prompt.py` detects Devanagari Hindi, Roman Hinglish, or English on every turn (`_resolve_turn_language` falls back to prior user turns only for short ≤3-word neutral follow-ups).
+- **Dynamic tool discovery:** `mcp_client.py` calls `list_tools()` over `httpx.ASGITransport` (in-process `/mcp` by default; optional `MCP_SERVER_URL` override) and converts all 12 MCP JSON schemas into Gemini `FunctionDeclaration`s.
+- **Language consistency:** `system_prompt.py` detects Devanagari Hindi, Roman Hinglish (normalizing punctuation so short follow-ups like `"Aur kal?"`, `"Kal?"`, `"Kaisa?"` match whole words cleanly), or English on every turn (`_resolve_turn_language` falls back to prior user turns only for short ≤3-word neutral follow-ups).
+- **Weather-aware recommendations (`backend/app/services/weather_service.py`):** Uses free keyless Open-Meteo APIs (`geocoding-api.open-meteo.com` and `api.open-meteo.com`) with strict `httpx.Timeout` bounds. `today_summary` and `tomorrow_summary` are matched strictly by ISO date in the target location's IANA timezone (`ZoneInfo` with UTC fallback). Weather data is passed to Gemini strictly as untrusted factual data (`trust_level="untrusted_external_data"`), never replaces `search_restaurants`/`get_menu`, never auto-adds items, and fails gracefully so chat and restaurant search keep working even during weather outages. `ToolActivityPanel` renders friendly labels (`Checking weather` / `Checked weather`).
 - **Cart quantity disambiguation & auto-verification:** Prompt explicitly distinguishes increment (`"ek aur add karo"` → `add_to_cart`), exact set (`"bas 2 rakho"` → `update_cart_item`), decrement (`"ek kam karo"` → `view_cart` → `update_cart_item`), remove (`"item hatao"` → `remove_from_cart`), clear (`"cart clear karo"` → `clear_cart`), and read-only (`"cart dikhao"` → `view_cart`). On any successful mutation, `orchestrator.py` allows a fresh `view_cart` (bypassing `DUPLICATE_TOOL_CALL`) and deterministically runs `view_cart` before finishing if the model omitted it.
 - **Search-exhaustion guard:** Blocks further `search_restaurants` calls once `AGENT_MAX_SEARCH_CALLS` (`3`) or `2` zero-match calls occur in one turn (`SEARCH_EXHAUSTED`), preventing runaway tool loops on unavailable categories.
 - **Bounded retries:** `gemini_client.py` retries **only** stateless `models.generate_content` calls (`GEMINI_MAX_RETRIES=2`, exponential backoff + jitter) on transient `429`/`500`/`502`/`503`/`504`/timeout errors. Non-transient `4xx` errors fail immediately, and MCP tools are never retried automatically.

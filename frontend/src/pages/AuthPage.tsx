@@ -16,6 +16,7 @@ export function AuthPage() {
   const [addressLine, setAddressLine] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
   const toggleAllergen = (tag: string) => {
     setAllergens((prev) =>
@@ -26,6 +27,7 @@ export function AuthPage() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccessNotice(null);
     clearSessionNotice();
 
     if (!email.trim() || !password) {
@@ -55,8 +57,9 @@ export function AuthPage() {
           setSubmitting(false);
           return;
         }
+        const registeredEmail = email.trim();
         await register({
-          email: email.trim(),
+          email: registeredEmail,
           password,
           full_name: fullName.trim(),
           city,
@@ -65,6 +68,14 @@ export function AuthPage() {
           budget: parsedBudget,
           address_line: addressLine.trim() || null,
         });
+        setMode('login');
+        setEmail(registeredEmail);
+        setPassword('');
+        setFullName('');
+        setBudget('');
+        setAddressLine('');
+        setAllergens([]);
+        setSuccessNotice('Account created successfully. Please sign in with your email and password.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed. Please try again.');
@@ -107,6 +118,7 @@ export function AuthPage() {
             onClick={() => {
               setMode('register');
               setError(null);
+              setSuccessNotice(null);
             }}
           >
             Create account
@@ -116,6 +128,11 @@ export function AuthPage() {
         {sessionNotice && (
           <div className="alert alert-warn" style={{ marginBottom: '0.85rem' }}>
             {sessionNotice}
+          </div>
+        )}
+        {successNotice && (
+          <div className="alert alert-success" role="status" style={{ marginBottom: '0.85rem' }}>
+            {successNotice}
           </div>
         )}
         {error && (

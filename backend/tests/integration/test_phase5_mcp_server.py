@@ -45,6 +45,7 @@ EXPECTED_TOOLS = {
     "place_order",
     "track_order",
     "cancel_order",
+    "get_weather",
 }
 
 
